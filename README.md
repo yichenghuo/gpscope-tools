@@ -1,7 +1,7 @@
 # GPScope
 
-This repository contains reimplementations of two tools we used to study
-how guarantee platforms support the trade in fraud-related services on
+This repository contains de-identified reimplementations of two tools we used to study
+how guarantee platforms support the trade in fraud-enabling services on
 Telegram.
 
 - The [Telegram crawler](telegram/README.md) follows links from public
@@ -28,5 +28,5 @@ The [tracing example](mftracer/README.md#trace-two-transfers) follows two
 payments across a block partition boundary. Both use synthetic inputs and
 require no Telegram account or blockchain node.
 
-The study's seed lists, message archive, address attributions and transaction
+The study's seed lists, message archive, address attributions and real transaction
 graph are not included.
