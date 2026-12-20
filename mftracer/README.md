@@ -1,92 +1,133 @@
-# MFTracer
+# MFTracer for TRON
 
-MFTracer traces USDT transfers on TRON from a set of seed addresses. It supports downstream tracing in transaction order and upstream tracing in reverse order. This release contains the [`experiment.TraceDownstreamLight`](experiment/trace.go) pipeline used in the guarantee platform study.
+MFTracer follows USDT transfers from a set of TRON addresses. Start at a
+sender to see where the funds went, or start at a recipient and use
+`-reverse` to trace them back. Both directions use the same local transfer
+graph. You can build one from a CSV file without running a TRON node.
 
-## Build and test
+## Trace two transfers
 
-Use Go 1.24 or later. Run these commands from the project root.
+In the [example](examples/transfers.csv), A sends 20,000 USDT to B. In the
+next block partition, B sends 5,000 USDT to C. Run the following commands
+from a fresh copy of `mftracer/` with Go 1.24 or later.
 
 ```sh
 go build -o mftracer .
-go test ./...
-```
-
-The [end-to-end tests](experiment/trace_test.go) check the same downstream and upstream CSV reports against two temporary databases. One uses records from the original graph writer. The other is built directly from the [example transfers](examples/transfers.csv). No external dataset is required.
-
-## Try the CSV builder
-
-Follow [Building a graph from CSV](BUILD.md) for the input format and a complete example. With a fresh checkout, these commands build the sample database and trace its two transfers.
-
-```sh
 cp config.example.toml config.toml
 ./mftracer build -input examples/transfers.csv
+
 ./mftracer -start 7 -end 9 -source examples/source.csv -out results/downstream
+./mftracer -start 7 -end 9 -source examples/target.csv -reverse -out results/upstream
 ```
 
-## Run on a graph dataset
+Starting at A, the tracer follows both payments. The first data row of
+`results/downstream.alln.csv` shows B with 15,000 USDT remaining.
 
-Build a TRON USDT graph with `mftracer build` or supply an existing graph in the [storage format](#storage-format) below. The study dataset, real address lists and data collection are outside this release.
+Starting at C changes how much of the first payment we can trace back to
+A. In `results/upstream.alle.csv`, the row for A to B still shows 20,000
+under `value`. Its `used_value` is 5,000 because that's all C received.
 
-1. Copy `config.example.toml` to `config.toml` in the working directory.
-2. Set `database.path` to the **parent** of the Pebble `db/` directory. For example, `path = "data/graph"` opens `data/graph/db/` read-only. Set `database.cache` to a writable directory with space for the selected edges. Each run creates and cleans up its own subdirectory.
-3. Prepare one-column address files with one TRON Base58Check address per line. An `address` header and blank lines are optional.
+You can also run `go test ./...` in this directory. The [end-to-end tests](experiment/trace_test.go)
+check the reports against both a graph built from the example CSV and a
+small fixture encoded by the original graph writer.
 
-The examples trace partition 68, which covers block heights 68,000,000 through 68,999,999. The range `[start, end)` uses **partition IDs**, each covering one million blocks. Every requested partition must be present.
+## Use your own transfers
 
-```sh
-./mftracer -start 68 -end 69 -source data/seeds.csv \
-  -allowed data/seeds.csv -out results/downstream
+Follow the [CSV import guide](BUILD.md) to build a graph. Filter your input
+to TRON USDT first. The builder treats every row as USDT. Within a block,
+it uses the CSV row order unless you supply an explicit `index` column.
+It won't overwrite an existing database.
 
-./mftracer -start 68 -end 69 -source data/seeds.csv \
-  -allowed data/seeds.csv -reverse -out results/upstream
-```
+The builder prints the partition range to pass to the tracer. Each
+partition covers a million blocks. For example, `-start 7 -end 9` reads
+partitions 7 and 8, covering blocks 7,000,000 through 8,999,999. All
+partitions in the range must exist.
 
-| Option | Effect |
+Put one TRON Base58Check address per line in each address file, as in
+[source.csv](examples/source.csv). The `address` header is optional.
+Use a different `-out` prefix for each run to keep earlier reports.
+
+| Option | When to use it |
 | --- | --- |
-| `-source FILE` | Required seeds for either direction. |
-| `-destination FILE` | Prune the search to paths connecting seeds to targets. Without any remaining targets, keep the reachable graph. |
-| `-allowed FILE` | Exempt listed addresses from the degree limit. Pass the seed file here to exempt seeds. |
-| `-forbidden FILE` | Stop expanding these addresses. They can still receive traced funds. This takes precedence over `-allowed`. |
-| `-reverse` | Process partitions and transfers from latest to earliest and propagate from recipient to sender. |
-| `-out PREFIX` | Required output prefix. Use a distinct prefix per run to avoid replacing earlier CSVs. |
+| `-source FILE` | Supply the starting addresses in either direction (required). |
+| `-out PREFIX` | Choose the path prefix for all reports (required). |
+| `-reverse` | Follow incoming transfers from newest to oldest. |
+| `-allowed FILE` | Exempt addresses from the degree limit. Include the seeds here if you want to exempt them too. |
+| `-forbidden FILE` | Stop expanding these addresses. Funds can still reach them. This takes priority over `-allowed`. |
+| `-destination FILE` | Narrow the search to paths to these targets before allocating funds. |
 
-Seeds are removed from the destination and forbidden sets. To stop expansion at a target, include it in both files.
+**Choosing targets can change the amounts in the trace.** Suppose B sent
+18,000 USDT to D before paying C in the example above. In a downstream
+trace from A, only 2,000 of the original 20,000 would be left to follow
+to C. With C as the sole target, the search drops the payment to D, so
+the tracer attributes the full 5,000 to C. To see C's share of the full
+trace, omit `-destination` and filter the reports afterward.
 
-## Tracing parameters
+To stop at a target, include it in both `-destination` and `-forbidden`.
+The tracer removes seeds from both lists. If no targets remain, it skips
+target pruning.
 
-The [search](search/maingraph.go) uses edge time ranges, partition-local node IDs and address mappings across partitions. It loads the requested graph indexes together, then caches the selected pairs on disk. The [flow calculation](flow/graph.go) reads transfers one partition at a time and carries node balances across partitions.
+## Read the reports
 
-| TOML field | Example | Meaning |
-| --- | ---: | --- |
-| `search.depth` | 10 | Maximum search distance in hops, from 1 to 255. |
-| `search.out_degree_limit` | 100 | Skip expansion above this degree in the search direction, measured per partition. |
-| `flow.activate_threshold` | 100 | Minimum amount in USDT for initiating or forwarding a flow. |
-| `flow.age_limit` | 10 | Allow forwarding if any contributing path has fewer than this many hops. Valid values are 1 through 63. |
-| `flow.label_limit` | 2000 | Deduplication threshold for source labels. The light entry point leaves source labeling disabled. |
+The files share the prefix you pass to `-out`. Amounts are in USDT, rounded
+to two decimal places.
 
-For a finer observation window, set either or both environment variables `RQ2_TRACE_MIN_POS` (inclusive) and `RQ2_TRACE_MAX_POS` (exclusive) to decimal unsigned integers. Position is `(block_height << 16) | index`. This filter applies to transfers during flow propagation, after graph search.
+- `.alle.csv` lists transfers with a positive traced amount in processing
+  order. It keeps the on-chain sender and recipient. Upstream runs also
+  write `.alle.reversed.csv` with the endpoints swapped.
+- `.alln.csv` lists every address reached, including seeds, in descending
+  order of `remaining`. The first 100 rows also appear in `.topn.csv`.
+- `.stop.csv` lists targets reached during the trace. `.unknown.csv` lists
+  addresses with more than 10,000 USDT remaining, excluding seeds and targets.
 
-## Output
+`remaining` is `total_in - total_out` in the direction of the trace. It
+describes the funds tracked in this run. A seed can start a new flow, so
+its remaining amount can be negative even when its on-chain balance is
+positive.
 
-Amounts are in USDT with two decimal places. Node balances are computed in the tracing direction as `total_in - total_out`. Seeds can have negative balances because they can initiate new flows. Node reports are sorted by decreasing balance, then by raw address bytes. The light entry point keeps the `label_len` and `label` columns at zero and empty.
+## How the tracer selects transfers
 
-| Suffix | Contents |
-| --- | --- |
-| `.alln.csv` | All activated nodes, including the seeds. |
-| `.topn.csv` | First 100 nodes in the same order. |
-| `.unknown.csv` | Nodes with more than 10,000 USDT remaining, excluding seeds and targets. |
-| `.stop.csv` | Activated target addresses. |
-| `.alle.csv` | Transfers with a positive traced amount, in processing order with the original on-chain endpoints. |
-| `.alle.reversed.csv` | Upstream runs only. The same transfers with endpoints swapped to show the tracing direction. |
+The [search](search/maingraph.go) first uses the earliest and latest block
+for each address pair to select candidate edges. The [flow calculation](flow/graph.go)
+then processes individual transfers in order, carrying balances across
+partitions. Set the limits for each stage in `config.toml`. The values
+below come from the [sample configuration](config.example.toml).
 
-For each edge, `value` is the original amount and `used_value` is the amount attributed to the trace. In `age`, bit *k* represents a path of *k* hops. `age_list` expands the bitmap into pipe-separated hop counts. A merged flow advances all its ages together, so the list can include older paths beyond the forwarding limit.
+- `search.depth` limits the search to 10 hops (valid range 1–255). With
+  `search.out_degree_limit = 100`, the search stops expanding an address
+  if it has more than 100 distinct neighbors in the search direction
+  within a partition.
+- `flow.activate_threshold` sets the minimum amount to start or forward a
+  flow (100 USDT). Lower it for smaller payments.
+- `flow.age_limit` is 10 hops (valid range 1–63). When paths merge, the
+  balance can move on if at least one path is below the limit. All hop
+  counts then advance together. The `age_list` column shows these counts
+  separated by `|`, and `age` encodes them as a bitmap.
 
-**Reproducibility.** Upstream target pruning keeps each partition paired with its own address index. This corrects an ordering issue in the research code that could drop paths across partitions. The CSV builder assigns or checks unique transfer positions. When reading older datasets, transfers with identical positions have no guaranteed relative order.
+For a narrower window, set `RQ2_TRACE_MIN_POS` (inclusive) or
+`RQ2_TRACE_MAX_POS` (exclusive) to a decimal position, computed as
+`(block_height << 16) | index`. These bounds apply after graph search.
 
-## Storage format
+The command calls [`TraceDownstreamLight`](experiment/trace.go) in both
+directions. This routine leaves source labeling off, so `flow.label_limit`
+has no effect and the reports show `label_len` as zero and `label` as empty.
 
-The [reader](graph/graph.go) uses keys with a one-byte prefix, a big-endian 16-bit partition ID and the first eight bytes of Keccak-256 of the 21-byte TRON USDT contract address (`TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t`).
+## Storage
 
-- `G` keys identify subgraphs. Each value contains consecutive MessagePack fields for partition ID, token bytes, packed time ranges, destination IDs, row offsets and a map from raw address strings to local IDs. The upper and lower 32 bits of each range hold the earliest and latest block offsets within the partition.
-- `S` keys append the sender and recipient IDs as big-endian 32-bit integers. Each record starts with a big-endian 16-bit transfer count and one 16-bit byte length per transfer. Records hold up to 1,024 transfers. Continuation keys append a big-endian 16-bit sequence number starting at 1.
-- Each transfer contains consecutive MessagePack fields for position, transaction index, transfer type, sender, recipient, token, raw amount, timestamp and transaction hash. The amount uses unsigned big-endian bytes with six decimal places. See the [decoder](graph/decode.go) for the field types.
+Set `database.path` to the parent of the Pebble `db/` directory. For
+example, the sample configuration opens `data/graph/db/` read-only during
+tracing. The search loads the requested partition indexes together and
+writes the selected address pairs to a temporary directory under
+`database.cache`. The tracer reads the transfers one partition at a time
+and removes the temporary directory when it finishes.
+
+If you're working with an existing graph, the [reader](graph/graph.go)
+uses `G` keys for partition indexes and `S` keys for transfers between
+each pair of local address IDs. See the [encoder](graph/encode.go) and
+[decoder](graph/decode.go) for the record layout. Older graphs can have
+multiple transfers at the same position. Their relative order is unspecified.
+
+One detail matters when comparing upstream traces with the original code.
+This version keeps each partition paired with its own address index during
+[target pruning](search/maingraph_test.go). The original implementation
+could lose paths when an address had different IDs in different partitions.
