@@ -84,7 +84,8 @@ func (t traversal) expand(p partition, seeds []seed, visited closure) {
 		if !ok || (p.paths != nil && p.paths[id] == nil) {
 			continue
 		}
-		if prev := visited[id]; prev != nil && prev.bound == initial {
+		// A shorter path can restore hop budget even with the same time bound.
+		if prev := visited[id]; prev != nil && prev.bound == initial && prev.hops <= s.hops {
 			continue
 		}
 		frontier[id] = &visit{bound: initial, hops: s.hops}

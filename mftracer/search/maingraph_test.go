@@ -79,3 +79,50 @@ func TestPruneAcrossPartitions(t *testing.T) {
 		}
 	}
 }
+
+func TestShorterPathAcrossPartitions(t *testing.T) {
+	// S -> B -> C exhausts the two-hop budget. The later S -> C
+	// must let C expand again in the last partition and reach D.
+	long := &model.Subgraph{
+		AddressMap: map[string]uint32{"S": 0, "B": 1, "C": 2},
+		NodePtrs:   []uint32{0, 1, 2, 2},
+		Columns:    []uint32{1, 2},
+		Timestamps: [][2]uint32{{1, 1}, {2, 2}},
+	}
+	direct := &model.Subgraph{
+		AddressMap: map[string]uint32{"S": 0, "C": 1},
+		NodePtrs:   []uint32{0, 1, 1},
+		Columns:    []uint32{1},
+		Timestamps: [][2]uint32{{3, 3}},
+	}
+	last := &model.Subgraph{
+		AddressMap: map[string]uint32{"C": 0, "D": 1},
+		NodePtrs:   []uint32{0, 1, 1},
+		Columns:    []uint32{1},
+		Timestamps: [][2]uint32{{4, 4}},
+	}
+	// Mirror both the edges and their time order for upstream traversal.
+	upstream := model.ReverseSubgraph(long)
+	upstream.Timestamps = [][2]uint32{{2, 2}, {1, 1}}
+	cfg := model.SearchConfig{Depth: 2, OutDegreeLimit: 2}
+	seeds := []model.Address{model.Address("S")}
+	for _, tc := range []struct {
+		name    string
+		parts   []*model.Subgraph
+		reverse bool
+		end     int
+		want    MainGraph
+	}{
+		{"downstream", []*model.Subgraph{long, direct, last}, false, 2, MainGraph{0: {1: {}}}},
+		{"upstream", []*model.Subgraph{model.ReverseSubgraph(last), model.ReverseSubgraph(direct), upstream}, true, 0, MainGraph{1: {0: {}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, targets := range [][]model.Address{nil, {model.Address("D")}} {
+				got := GetMainGraphPrune(tc.parts, seeds, targets, nil, nil, tc.reverse, cfg, 2)
+				if !reflect.DeepEqual(got[tc.end], tc.want) {
+					t.Errorf("prune=%t: final partition got %v, want %v", len(targets) > 0, got[tc.end], tc.want)
+				}
+			}
+		})
+	}
+}
