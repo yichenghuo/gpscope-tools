@@ -1,0 +1,14 @@
+[database]
+# Both the builder and tracer use the db/ subdirectory here.
+path = "data/graph"
+# Parent directory for a temporary graph cache unique to this run.
+cache = "data/cache"
+
+[search]
+out_degree_limit = 100
+depth = 10
+
+[flow]
+activate_threshold = 100
+age_limit = 10
+label_limit = 2000

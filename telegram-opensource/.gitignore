@@ -1,0 +1,30 @@
+# Local authorization, study inputs and archives
+.gpscope/
+.env
+.env.*
+seeds*.txt
+*.session*
+session.json
+config.toml
+/data/
+/exports/
+*.log
+*.dump
+*.backup
+*.sql.gz
+*.db
+*.csv
+*.jsonl
+*.ndjson
+*.pgpass
+
+# The manuscript is a local reference, outside the source release.
+/docs/*.pdf
+
+# Local builds
+/bin/
+/gpscope
+/gpscope.exe
+*.test
+coverage.out
+.DS_Store
